@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Personal finance dashboard (Korean UI) that runs locally: Express server + React/Vite client, data persisted to a JSON file on disk.
+Personal home-buying dashboard (Korean UI) that runs locally: Express server + React/Vite client, data persisted to a JSON file on disk. Three tabs: 내 집 마련 (max affordable home price at a target month), 자산 기록 (a few balance lines recorded once a month), 설정 (loan product rules, backups). It replaced a larger 9-tab finance dashboard in 2026-12.
 
 ## Commands
 
@@ -13,25 +13,23 @@ Run from the repo root unless noted.
 - `npm start` — build both, then serve everything from the server at http://localhost:4300
 - `npm run build` — `tsc -b && vite build` for client, `tsc` for server (this is the type check)
 - `npm test` — vitest for server then client
-- Single test file: `npx vitest run test/store.test.ts` (in `server/`) or `npx vitest run src/rebalance.test.ts` (in `client/`); add `-t "<name>"` to filter by test name
+- Single test file: `npx vitest run test/store.test.ts` (in `server/`) or `npx vitest run src/loan.test.ts` (in `client/`); add `-t "<name>"` to filter by test name
 - Lint (client only): `npm run lint --prefix client` (oxlint)
 - Windows autostart: `bin/start-windows.ps1` (build + hidden background server, logs in `.finance-dashboard*.log`), `bin/autostart-windows.ps1 [-Uninstall]` registers a Startup-folder shortcut. `bin/finance-dashboard` is the bash equivalent (start/stop/status). Script rules: `.claude/rules/windows-scripts.md`.
 
 ## Architecture
 
-**Data model.** All user data is one `DashboardData` object stored in `data/finance-dashboard.json` — real personal data, gitignored, and blocked from Read/Edit in `.claude/settings.json`. Top-level keys are "sections": `rows, simulation, loan, checklist, strategy, history, budget, rebalance, home`. Money amounts are in 만원 unless a field says otherwise.
+**Data model.** All user data is one `DashboardData` object stored in `data/finance-dashboard.json` — real personal data, gitignored, and blocked from Read/Edit in `.claude/settings.json`. Top-level keys are "sections": `lines` (current balances, each flagged `forHome`), `records` (one snapshot per month `YYYY-MM`), `plan` (target month, saving, income, loan `products`). Money amounts are in 만원.
 
-**Types are duplicated**, not shared: `server/src/types.ts` and `client/src/types.ts` must be kept in sync by hand. Every read runs old data files through `migrate()` in `server/src/store.ts`. Schema-change checklist: `.claude/rules/schema.md`.
+**Types are duplicated**, not shared: `server/src/types.ts` and `client/src/types.ts` must be kept in sync by hand. Every read runs files through `migrate()` in `server/src/store.ts`. A file from the old 9-section dashboard (detected by a `rows` array) goes through `migrateLegacy()` in `server/src/legacy.ts`, and the original is copied once to `data/finance-dashboard-legacy.json`. Schema-change checklist: `.claude/rules/schema.md`.
 
-**Persistence & concurrency (server).** `store.ts` serializes all writes through an in-process queue (`enqueue`). Each save writes the file and periodically snapshots it into `data/backups/` (max ~one per 10 min, keep latest 30). `data/secrets.json` (public-data API key) and `data/benchmark-cache.json` live alongside but are not backed up. Tests set `FD_DATA_DIR` to a temp dir.
+**Persistence & concurrency (server).** `store.ts` serializes all writes through an in-process queue (`enqueue`). Each save writes the file and periodically snapshots it into `data/backups/` (max ~one per 10 min, keep latest 30). Tests set `FD_DATA_DIR` to a temp dir.
 
 **Save protocol.** `GET /api/data` returns all data plus `_versions` per section. Each section is saved independently via `PUT /api/<section>` with `If-Match`; the server answers 409 if another tab saved first (versions are reset on server restart). The client (`api.ts`) tracks versions and throws `ConflictError`; `App.tsx` holds all state and debounces saves per section (`SAVE_DELAY_MS`).
 
-**Client structure.** `App.tsx` owns the whole `DashboardData` state and passes slices + setters to tab panels in `components/`. Calculation logic lives in plain TS modules in `client/src/` (e.g. `rebalance.ts`, `simulation.ts`, `home.ts`, `tax.ts`, `returns.ts`, `alerts.ts`), each with colocated `*.test.ts`; components should stay presentational. `derive.ts` computes values that depend on multiple inputs (refund estimate, pension credit rate) — screens and alerts read derived values rather than raw inputs. The simulation tab and the overview's home-purchase projection share one growth calculation; don't fork it.
+**Client structure.** `App.tsx` owns the whole `DashboardData` state and passes slices + setters to `components/HomePanel`, `AssetsPanel`, `SettingsPanel`. Calculation logic lives in plain TS modules with colocated tests: `loan.ts` (max price per loan product: the largest price whose loan = price × (1 + closing cost) − equity stays within LTV, DSR/DTI with stress rate, product cap and price cap; `planAt` projects equity and income to a month) and `records.ts` (monthly snapshots and deltas). Components stay presentational. The "지금 집 자금" used by the home calculation is the sum of `forHome` lines, not the last record.
 
-Many inputs are entered once in the "내 정보" (`budget`) tab and reused by other tabs — prefer reading those over adding per-tab duplicates (several past refactors consolidated such duplicates, with `migrate()` dropping the old fields).
-
-**Server extras.** `quotes.ts` (stock prices) and `benchmarks.ts` (index ETF closes, 12h cache) call the data.go.kr API using the key in `secrets.json`. `xlsxImport.ts` parses uploaded xlsx into an import preview. In production the server also serves `client/dist` with an SPA fallback.
+In production the server also serves `client/dist` with an SPA fallback.
 
 **Artifact build.** `import.meta.env.MODE === "artifact"` is a serverless web build (hides the 데이터 tab). Its build files (`scripts/build-artifact.mjs`, `client/src/api.artifact.ts`, `client/vite.config.artifact.ts`) are intentionally gitignored and may not exist in a checkout.
 

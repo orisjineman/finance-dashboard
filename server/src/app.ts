@@ -1,27 +1,17 @@
 import express from "express";
-import multer from "multer";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { backupNow, listBackups, readData, replaceAll, restoreBackup, updateData } from "./store.js";
-import { parseWorkbook } from "./xlsxImport.js";
-import { getPublicDataKey, setPublicDataKey } from "./secrets.js";
-import { fetchQuotes } from "./quotes.js";
-import { getBenchmarkSeries } from "./benchmarks.js";
+import { isLegacy } from "./legacy.js";
 import type { DashboardData } from "./types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 화면에서 섹션 단위로 저장하는 항목과, 각 항목이 배열이어야 하는지(객체여야 하는지)
 const SECTIONS = {
-  rows: "array",
-  simulation: "object",
-  loan: "object",
-  checklist: "array",
-  strategy: "object",
-  history: "array",
-  budget: "object",
-  rebalance: "object",
-  home: "object",
+  lines: "array",
+  records: "array",
+  plan: "object",
 } as const satisfies Record<keyof DashboardData, "array" | "object">;
 type Section = keyof typeof SECTIONS;
 
@@ -52,8 +42,6 @@ export function createApp() {
     next();
   });
   app.use(express.json({ limit: "5mb" }));
-
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
   // 섹션별 버전. 다른 탭·화면이 먼저 저장했는데 오래된 화면이 덮어쓰려 하면 409로 막는다.
   // 서버를 다시 켜면 버전이 바뀌므로 그 전에 열어 둔 화면도 한 번은 새로고침을 요구한다.
@@ -129,72 +117,15 @@ export function createApp() {
     const body = req.body as Record<string, unknown>;
     const known = Object.keys(SECTIONS) as Section[];
     const present = known.filter((k) => body && k in body);
-    if (present.length === 0 || !present.every((k) => validShape(SECTIONS[k], body[k]))) {
+    // 예전 대시보드에서 내보낸 파일도 받는다 (migrate가 새 형식으로 옮긴다)
+    const ok = isLegacy(body) || (present.length > 0 && present.every((k) => validShape(SECTIONS[k], body[k])));
+    if (!ok) {
       res.status(400).json({ error: "가져올 수 없는 파일이야. 이 앱에서 내보낸 JSON 파일인지 확인해줘." });
       return;
     }
     await replaceAll(body);
     bumpAll();
     res.json({ ok: true });
-  });
-
-  app.get("/api/quotes/status", async (_req, res) => {
-    res.json({ hasKey: (await getPublicDataKey()) !== null });
-  });
-
-  app.put("/api/quotes/key", async (req, res) => {
-    const key = typeof req.body?.key === "string" ? req.body.key.trim() : "";
-    if (key.length < 10 || key.length > 400 || /\s/.test(key)) {
-      res.status(400).json({ error: "서비스 키 형식이 올바르지 않아." });
-      return;
-    }
-    await setPublicDataKey(key);
-    res.json({ hasKey: true });
-  });
-
-  app.post("/api/quotes", async (req, res) => {
-    const key = await getPublicDataKey();
-    if (!key) {
-      res.status(400).json({ error: "서비스 키가 아직 등록되지 않았어." });
-      return;
-    }
-    const raw: unknown = req.body?.codes;
-    const codes = Array.isArray(raw) ? Array.from(new Set(raw.filter((c): c is string => typeof c === "string").map((c) => c.trim()).filter((c) => /^[A-Za-z0-9]{4,12}$/.test(c)))) : [];
-    if (codes.length === 0 || codes.length > 60) {
-      res.status(400).json({ error: "조회할 종목코드가 없거나 너무 많아." });
-      return;
-    }
-    res.json({ results: await fetchQuotes(key, codes) });
-  });
-
-  // 수익률 비교 기준(ETF)의 일별 종가. from(YYYY-MM-DD)부터의 값을 돌려주고, 최근에 받은 값은 캐시에서 준다.
-  app.post("/api/benchmarks", async (req, res) => {
-    const key = await getPublicDataKey();
-    if (!key) {
-      res.status(400).json({ error: "서비스 키가 아직 등록되지 않았어." });
-      return;
-    }
-    const raw: unknown = req.body?.codes;
-    const from: unknown = req.body?.from;
-    const codes = Array.isArray(raw) ? Array.from(new Set(raw.filter((c): c is string => typeof c === "string").map((c) => c.trim()).filter((c) => /^[A-Za-z0-9]{4,12}$/.test(c)))) : [];
-    if (codes.length === 0 || codes.length > 10 || typeof from !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(from)) {
-      res.status(400).json({ error: "비교할 종목코드나 시작일이 올바르지 않아." });
-      return;
-    }
-    res.json({ results: await getBenchmarkSeries(key, codes, from) });
-  });
-
-  app.post("/api/import-xlsx", upload.single("file"), async (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: "파일이 없습니다." });
-      return;
-    }
-    try {
-      const preview = parseWorkbook(req.file.buffer);
-      res.json(preview);
-    } catch (err) {
-      res.status(400).json({ error: "xlsx 파일을 파싱할 수 없습니다.", detail: String(err) });
-    }
   });
 
   // Serve the built client in production.

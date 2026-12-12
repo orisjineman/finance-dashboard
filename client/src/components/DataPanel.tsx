@@ -72,7 +72,7 @@ export default function DataPanel() {
   }
 
   return (
-    <section className="panel active" id="panel-data">
+    <>
       <SectionTitle>백업과 되돌리기</SectionTitle>
       <div className="card">
         <p className="note" style={{ marginTop: 0 }}>
@@ -178,6 +178,6 @@ export default function DataPanel() {
           </div>
         )}
       </div>
-    </section>
+    </>
   );
 }

@@ -1,47 +1,22 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { AssetRow, BudgetData, ChecklistItem, DashboardData, HistoryEntry, HomeSimInput, LoanInput, RebalanceSettings, SimulationAssumptions, StrategyData } from "./types";
-import { ConflictError, fetchData, saveBudget, saveHome, saveRebalance, saveChecklist, saveHistory, saveLoan, saveRows, saveSimulation, saveStrategy } from "./api";
-import OverviewPanel from "./components/OverviewPanel";
-import { computeAlerts } from "./alerts";
-import SnapshotPanel from "./components/SnapshotPanel";
-import InfoPanel from "./components/InfoPanel";
-import { deriveData } from "./derive";
-import { isoDate, stampRowUpdates } from "./monthly";
-import RebalancePanel from "./components/RebalancePanel";
-import SimulationPanel from "./components/SimulationPanel";
-import HomeSimulator from "./components/HomeSimulator";
-import ChecklistPanel from "./components/ChecklistPanel";
-import DataPanel from "./components/DataPanel";
-import TaxPanel from "./components/TaxPanel";
+import { useEffect, useRef, useState } from "react";
+import type { DashboardData } from "./types";
+import { ConflictError, fetchData, saveLines, savePlan, saveRecords } from "./api";
+import HomePanel from "./components/HomePanel";
+import AssetsPanel from "./components/AssetsPanel";
+import SettingsPanel from "./components/SettingsPanel";
 
-// 자주 쓰는 순서로: 매달 하는 일(개요 → 잔액 → 리밸런싱 → 연말정산)과 계획 보기가 앞, 가끔 여는 것들은 뒤쪽 보조 탭
 const TABS = [
-  { key: "overview", label: "개요" },
-  { key: "snapshot", label: "자산 스냅샷" },
-  { key: "rebalance", label: "리밸런싱" },
-  { key: "tax", label: "연말정산" },
-  { key: "sim", label: "시뮬레이션" },
-  { key: "loan", label: "내 집 마련" },
-  { key: "budget", label: "내 정보", secondary: true },
-  { key: "checklist", label: "체크리스트", secondary: true },
-  { key: "data", label: "데이터", secondary: true },
+  { key: "home", label: "내 집 마련" },
+  { key: "assets", label: "자산 기록" },
+  { key: "settings", label: "설정" },
 ] as const;
-
-// 웹(아티팩트) 빌드에는 서버가 없어서 백업·내보내기 탭을 숨긴다.
-const VISIBLE_TABS = import.meta.env.MODE === "artifact" ? TABS.filter((t) => t.key !== "data") : TABS;
 
 const SAVE_DELAY_MS = 400;
 
 const SAVERS: { [K in keyof DashboardData]: (value: DashboardData[K]) => Promise<unknown> } = {
-  rows: saveRows,
-  simulation: saveSimulation,
-  loan: saveLoan,
-  checklist: saveChecklist,
-  strategy: saveStrategy,
-  history: saveHistory,
-  budget: saveBudget,
-  rebalance: saveRebalance,
-  home: saveHome,
+  lines: saveLines,
+  records: saveRecords,
+  plan: savePlan,
 };
 
 type TabKey = (typeof TABS)[number]["key"];
@@ -68,7 +43,7 @@ function todayTag(): string {
   return `${t.getFullYear()}.${String(t.getMonth() + 1).padStart(2, "0")}.${String(t.getDate()).padStart(2, "0")}`;
 }
 
-// 새로고침해도 보던 탭을 그대로 연다 (저장된 값이 없거나 지금 없는 탭이면 개요)
+// 새로고침해도 보던 탭을 그대로 연다 (저장된 값이 없거나 지금 없는 탭이면 내 집 마련)
 const TAB_STORAGE_KEY = "fd_tab";
 
 function initialTab(): TabKey {
@@ -76,9 +51,9 @@ function initialTab(): TabKey {
   try {
     saved = localStorage.getItem(TAB_STORAGE_KEY);
   } catch {
-    // 저장소를 못 쓰면 개요부터
+    // 저장소를 못 쓰면 첫 탭부터
   }
-  return VISIBLE_TABS.find((t) => t.key === saved)?.key ?? "overview";
+  return TABS.find((t) => t.key === saved)?.key ?? "home";
 }
 
 function initialTheme(): Theme {
@@ -93,9 +68,7 @@ function initialTheme(): Theme {
 }
 
 export default function App() {
-  const [rawData, setData] = useState<DashboardData | null>(null);
-  // 입력값끼리 정해지는 값(연금 세액공제율 등)을 계산한 결과를 화면에 쓴다. 저장은 원본(rawData) 기준.
-  const data = useMemo(() => (rawData ? deriveData(rawData) : null), [rawData]);
+  const [data, setData] = useState<DashboardData | null>(null);
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -149,19 +122,6 @@ export default function App() {
     }, SAVE_DELAY_MS);
   }
 
-  // 잔액이 바뀐 행에는 오늘 날짜를 찍어서 월말 정리의 '잔액 갱신' 진행에 쓴다
-  const updateRows = (rows: AssetRow[]) => update("rows", stampRowUpdates(rawData?.rows ?? [], rows, isoDate(new Date())));
-  const updateSim = (sim: SimulationAssumptions) => update("simulation", sim);
-  const updateLoan = (loan: LoanInput) => update("loan", loan);
-  const updateChecklist = (items: ChecklistItem[]) => update("checklist", items);
-  const updateStrategy = (strategy: StrategyData) => update("strategy", strategy);
-  const updateHistory = (history: HistoryEntry[]) => update("history", history);
-  const updateRebalance = (rebalance: RebalanceSettings) => update("rebalance", rebalance);
-  const updateHome = (home: HomeSimInput) => update("home", home);
-  const updateBudget = (budget: BudgetData) => update("budget", budget);
-
-  const alerts = useMemo(() => (data ? computeAlerts(data) : []), [data]);
-
   if (error) {
     return (
       <div style={{ padding: 40, textAlign: "center" }}>
@@ -183,7 +143,7 @@ export default function App() {
     <>
       <header className="top">
         <div className="brand">
-          <h1 className="brand-title">재무 대시보드</h1>
+          <h1 className="brand-title">내 집 마련</h1>
           <div className="brand-right">
             <div className="sub">
               {todayTag()}
@@ -201,13 +161,10 @@ export default function App() {
           </div>
         </div>
         <nav className="tabs">
-          {VISIBLE_TABS.map((t, i) => (
-            <Fragment key={t.key}>
-              {"secondary" in t && !("secondary" in VISIBLE_TABS[i - 1]) && <span className="tabs-sep" aria-hidden="true" />}
-              <button className={`${tab === t.key ? "active" : ""}${"secondary" in t ? " secondary" : ""}`} onClick={() => setTab(t.key)}>
-                {t.label}
-              </button>
-            </Fragment>
+          {TABS.map((t) => (
+            <button key={t.key} className={tab === t.key ? "active" : ""} onClick={() => setTab(t.key)}>
+              {t.label}
+            </button>
           ))}
         </nav>
       </header>
@@ -222,63 +179,23 @@ export default function App() {
       )}
 
       <main>
-        {tab === "overview" && (
-          <OverviewPanel
-            rows={data.rows}
-            strategy={data.strategy}
-            onStrategyChange={updateStrategy}
-            budget={data.budget}
-            loan={data.loan}
-            history={data.history}
-            alerts={alerts}
-            home={data.home}
-            onHomeChange={updateHome}
-            rebalance={data.rebalance}
-            simulation={data.simulation}
-            onBudgetChange={updateBudget}
-            onNavigate={setTab}
+        {tab === "home" && (
+          <HomePanel
+            plan={data.plan}
+            onChange={(v) => update("plan", v)}
+            lines={data.lines}
+            records={data.records}
+            onGoAssets={() => setTab("assets")}
+            onGoSettings={() => setTab("settings")}
           />
         )}
-        {tab === "snapshot" && (
-          <SnapshotPanel rows={data.rows} onChange={updateRows} history={data.history} onHistoryChange={updateHistory} strategy={data.strategy} onStrategyChange={updateStrategy} budget={data.budget} onBudgetChange={updateBudget} />
+        {tab === "assets" && (
+          <AssetsPanel lines={data.lines} onLinesChange={(v) => update("lines", v)} records={data.records} onRecordsChange={(v) => update("records", v)} />
         )}
-        {tab === "rebalance" && <RebalancePanel rows={data.rows} strategy={data.strategy} settings={data.rebalance} onChange={updateRebalance} onRowsChange={updateRows} onStrategyChange={updateStrategy} onEditInfo={() => setTab("budget")} />}
-        {tab === "budget" && (
-          <InfoPanel
-            budget={data.budget}
-            onBudgetChange={updateBudget}
-            home={data.home}
-            onHomeChange={updateHome}
-            strategy={data.strategy}
-            onStrategyChange={updateStrategy}
-            loan={data.loan}
-            onLoanChange={updateLoan}
-          />
-        )}
-        {tab === "tax" && <TaxPanel rows={data.rows} budget={data.budget} onChange={updateBudget} grossIncome={data.home.currentIncome} onEditInfo={() => setTab("budget")} />}
-        {tab === "sim" && (
-          <SimulationPanel rows={data.rows} sim={data.simulation} onChange={updateSim} annualRaisePct={data.budget.annualRaisePct} budget={data.budget} />
-        )}
-        {tab === "loan" && (
-          <section className="panel active" id="panel-loan">
-            <HomeSimulator
-              rows={data.rows}
-              home={data.home}
-              onChange={updateHome}
-              loan={data.loan}
-              strategy={data.strategy}
-              budget={data.budget}
-              simulation={data.simulation}
-              onEditInfo={() => setTab("budget")}
-            />
-            <p className="note">지금 진행 상황과 도달 시점은 개요의 '집 마련 자금'에서 봐.</p>
-          </section>
-        )}
-        {tab === "checklist" && <ChecklistPanel items={data.checklist} onChange={updateChecklist} budget={data.budget} income={data.home.currentIncome} />}
-        {tab === "data" && <DataPanel />}
+        {tab === "settings" && <SettingsPanel plan={data.plan} onChange={(v) => update("plan", v)} />}
       </main>
 
-      <footer className="foot">개인 참고용 재무 대시보드 · 실제 실행 전 최신 금리·세제·대출 규제를 다시 확인할 것</footer>
+      <footer className="foot">개인 참고용 계산 · 실제로 살 때는 그때의 금리·대출 규제를 꼭 다시 확인해</footer>
     </>
   );
 }

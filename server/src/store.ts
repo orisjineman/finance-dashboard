@@ -1,8 +1,9 @@
-import { promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DashboardData } from "./types.js";
-import { defaultData, defaultTaxPrep } from "./defaults.js";
+import { defaultData, defaultProducts } from "./defaults.js";
+import { isLegacy, migrateLegacy } from "./legacy.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.FD_DATA_DIR ? path.resolve(process.env.FD_DATA_DIR) : path.resolve(__dirname, "../../data");
@@ -17,76 +18,37 @@ async function ensureFile(): Promise<void> {
   }
 }
 
-// 예전 형식의 파일을 지금 형식으로 맞춘다. 새로 생긴 항목은 기본값으로 채우고, 없어진 항목은 버린다.
-// (최상위 항목뿐 아니라 섹션 안쪽 필드와 행 안쪽 필드도 채워서, 스키마가 바뀌어도 손으로 옮기지 않게 한다.)
-export function migrate(parsed: Partial<DashboardData> & Record<string, unknown>): DashboardData {
+// 파일을 지금 형식으로 맞춘다. 예전 대시보드 형식이면 쓸 만한 것만 옮기고, 새 형식이면 빠진 필드를 기본값으로 채운다.
+export function migrate(parsed: Record<string, unknown>): DashboardData {
+  if (isLegacy(parsed)) return migrateLegacy(parsed);
   const d = defaultData();
-  const strategy = { ...d.strategy, ...(parsed.strategy ?? {}) } as DashboardData["strategy"] & Record<string, unknown>;
-  delete strategy.isaPortfolio; // 삭제된 'ISA·CMA 운용 계획' 탭의 데이터
-  delete strategy.cmaLadder;
-  const home = { ...d.home, ...(parsed.home ?? {}) } as DashboardData["home"] & Record<string, unknown>;
-  delete home.raisePct; // 인상률은 내 정보 탭(budget.annualRaisePct) 하나로 통일
-  delete home.assetSource; // 가용자산 기준은 스냅샷의 '집자금' 체크 하나로 통일
-  // LTV는 정책 설정(home.policy.bogeumjari.ltv) 하나로 통일. 예전 loan.ltvPct만 있으면 그 값을 옮겨 온다.
-  const loan = { ...d.loan, ...(parsed.loan ?? {}) } as DashboardData["loan"] & Record<string, unknown>;
-  const oldLtvPct = typeof loan.ltvPct === "number" ? loan.ltvPct : undefined;
-  delete loan.ltvPct;
-  delete loan.termYears; // 상환기간은 내 집 마련 비교표에서 30·40년을 모두 계산하므로 쓰지 않는다
-  const ltvFromOld = parsed.home?.policy?.bogeumjari?.ltv === undefined && oldLtvPct !== undefined ? { ltv: oldLtvPct / 100 } : {};
+  const p = (parsed ?? {}) as Partial<DashboardData>;
+  const plan = { ...d.plan, ...(p.plan ?? {}) };
   return {
-    ...d,
-    ...parsed,
-    rows: (parsed.rows ?? d.rows).map((r) => ({ ...r, housingEligible: r.housingEligible ?? true })),
-    simulation: (() => {
-      const sim = { ...d.simulation, ...(parsed.simulation ?? {}) } as DashboardData["simulation"] & Record<string, unknown>;
-      delete sim.scenarios; // 삭제된 '시나리오 비교'
-      return sim;
-    })(),
-    loan,
-    budget: (() => {
-      const t = defaultTaxPrep();
-      const p = parsed.budget?.taxPrep;
-      return {
-        ...d.budget,
-        ...(parsed.budget ?? {}),
-        taxPrep: {
-          ...t,
-          ...(p ?? {}),
-          policy: {
-            ...t.policy,
-            ...(p?.policy ?? {}),
-            pension: { ...t.policy.pension!, ...(p?.policy?.pension ?? {}) },
-            rent: { ...t.policy.rent, ...(p?.policy?.rent ?? {}) },
-            subscription: { ...t.policy.subscription, ...(p?.policy?.subscription ?? {}) },
-            card: { ...t.policy.card, ...(p?.policy?.card ?? {}) },
-          },
-        },
-      };
-    })(),
-    strategy,
-    rebalance: (() => {
-      const rb = { ...d.rebalance, ...(parsed.rebalance ?? {}) } as DashboardData["rebalance"] & Record<string, unknown>;
-      delete rb.riskAccess; // 계좌별 위험자산 편입 수동 지정은 없어짐 (위험 상품이 있는 계좌만 위험자산을 산다)
-      return rb;
-    })(),
-    home: {
-      ...home,
-      policy: {
-        ...d.home.policy,
-        ...(parsed.home?.policy ?? {}),
-        bogeumjari: { ...d.home.policy.bogeumjari, ...ltvFromOld, ...(parsed.home?.policy?.bogeumjari ?? {}) },
-        didimdolSingle: { ...d.home.policy.didimdolSingle, ...(parsed.home?.policy?.didimdolSingle ?? {}) },
-        // '적정' 상한은 목표 상환 비중(targetRatioPct) 하나로 통일. 예전 judge.okMax는 버린다
-        judge: { tightMax: parsed.home?.policy?.judge?.tightMax ?? d.home.policy.judge.tightMax },
-      },
+    lines: Array.isArray(p.lines) ? p.lines.map((l) => ({ ...l, forHome: l.forHome ?? true })) : d.lines,
+    records: Array.isArray(p.records) ? p.records.map((r) => ({ ...r, lines: r.lines ?? [] })) : d.records,
+    plan: {
+      ...plan,
+      products: Array.isArray(plan.products) ? plan.products.map((x) => ({ ...defaultProducts().find((dp) => dp.id === x.id) ?? defaultProducts()[2], ...x })) : d.plan.products,
     },
   };
 }
 
+// 예전 형식 파일을 처음 읽을 때 원본을 통째로 남겨 둔다. (backups/는 30개만 남기고 지워지므로 따로 둔다)
+export const LEGACY_FILE = path.join(DATA_DIR, "finance-dashboard-legacy.json");
+
 export async function readData(): Promise<DashboardData> {
   await ensureFile();
   const raw = await fs.readFile(DATA_FILE, "utf-8");
-  return migrate(JSON.parse(raw));
+  const parsed = JSON.parse(raw);
+  if (isLegacy(parsed)) {
+    try {
+      await fs.copyFile(DATA_FILE, LEGACY_FILE, fsConstants.COPYFILE_EXCL);
+    } catch {
+      // 이미 보관해 둔 원본이 있으면 그대로 둔다
+    }
+  }
+  return migrate(parsed);
 }
 
 // Serialize writes so concurrent requests can't interleave and corrupt the file.
@@ -198,7 +160,7 @@ export function restoreBackup(name: string): Promise<DashboardData | null> {
 }
 
 // 내보낸 파일 등으로 전체 데이터를 통째로 바꾼다. 바꾸기 직전 상태는 백업으로 남긴다.
-export function replaceAll(input: Partial<DashboardData> & Record<string, unknown>): Promise<DashboardData> {
+export function replaceAll(input: Record<string, unknown>): Promise<DashboardData> {
   return enqueue(async () => {
     const data = migrate(input);
     await createBackupFile("before-import");

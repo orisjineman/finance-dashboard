@@ -200,7 +200,7 @@ export default function HomePanel({ plan, onChange, lines, records, onGoAssets, 
           <div className="field">
             <label>매달 집 자금으로 모으는 돈 (원)</label>
             <MoneyInput value={plan.monthlySaving} onChange={(v) => set("monthlySaving", v)} />
-            {avgGain !== null && <div className="hint">최근 기록으로는 한 달에 평균 {fmtMan(avgGain)}씩 늘었어.</div>}
+            {avgGain !== null && <div className="hint">최근 기록으로는 한 달에 평균 {fmtMan(Math.abs(avgGain))}씩 {avgGain < 0 ? "줄었어" : "늘었어"}.</div>}
           </div>
           <div className="field">
             <label>연봉 (원, 원천징수 총급여)</label>

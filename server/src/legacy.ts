@@ -2,8 +2,11 @@ import type { AssetLine, DashboardData, LoanProduct, MonthRecord } from "./types
 import { defaultData } from "./defaults.js";
 
 // 예전 대시보드(계좌별 스냅샷·리밸런싱·연말정산 등 9개 섹션) 파일인지. 예전 형식에는 항상 rows가 있다.
+// 다른 기기의 예전 버전 서버가 새 파일을 저장하면 rows와 새 섹션(plan)이 같이 생기는데, 이때는 새 섹션을 믿는다.
 export function isLegacy(parsed: unknown): boolean {
-  return typeof parsed === "object" && parsed !== null && Array.isArray((parsed as Record<string, unknown>).rows);
+  if (typeof parsed !== "object" || parsed === null) return false;
+  const o = parsed as Record<string, unknown>;
+  return Array.isArray(o.rows) && !(typeof o.plan === "object" && o.plan !== null);
 }
 
 type Obj = Record<string, unknown>;

@@ -92,6 +92,14 @@ describe("migrate", () => {
   });
 });
 
+it("예전 버전 서버가 새 파일에 예전 섹션을 덧붙여 저장해도 새 섹션을 그대로 쓴다", () => {
+  const mixed = { ...structuredClone(legacy), lines: [{ id: "x", name: "새 줄", amount: 1, forHome: true }], records: [], plan: { income: 1 } };
+  const d = store.migrate(mixed);
+  expect(d.lines.map((l) => l.name)).toEqual(["새 줄"]);
+  expect(d.plan.income).toBe(1);
+  expect(d).not.toHaveProperty("rows");
+});
+
 describe("store", () => {
   it("데이터 파일이 없으면 기본값으로 만든다", async () => {
     expect(existsSync(file)).toBe(false);
